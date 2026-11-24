@@ -1,0 +1,31 @@
+{
+  "expo": {
+    "name": "Saúde em Equipe",
+    "slug": "saude-em-equipe",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "backgroundColor": "#0D47A1"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "br.ubs.saudeemequipe"
+    },
+    "android": {
+      "package": "br.ubs.saudeemequipe",
+      "adaptiveIcon": {
+        "backgroundColor": "#0D47A1",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "favicon": "./assets/favicon.png",
+      "bundler": "metro"
+    }
+  }
+}

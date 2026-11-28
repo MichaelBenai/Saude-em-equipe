@@ -55,6 +55,15 @@ async function main() {
   const baseUrl = `http://127.0.0.1:${address.port}`;
 
   try {
+    // Garante pré-condição do teste de trava de primeiro acesso (preservando estado original ao final)
+    const tecPrev = await pool.query<{ aceitou_termo_em: string | null }>(
+      `SELECT aceitou_termo_em FROM profissionais WHERE id = '33333333-3333-4333-8333-333333333304'`
+    );
+    const prevTermoEm = tecPrev.rows[0]?.aceitou_termo_em ?? null;
+    await pool.query(
+      `UPDATE profissionais SET aceitou_termo_em = NULL WHERE id = '33333333-3333-4333-8333-333333333304'`
+    );
+
     // 1. Health check
     const health = await request(baseUrl, 'GET', '/api/health');
     assert(health.status === 200 && health.body.database === 'connected', 'GET /api/health conectado ao PostgreSQL');
@@ -203,11 +212,12 @@ async function main() {
     );
     console.log('📊 Resumo logs_auditoria:', auditSummary.rows);
 
-    // Restaura estado inicial da Técnica para manter o seed pronto para testes manuais do usuário
+    // Restaura o estado anterior da MAT-TEC-004
     await pool.query(
-      `UPDATE profissionais SET aceitou_termo_em = NULL WHERE id = '33333333-3333-4333-8333-333333333304'`
+      `UPDATE profissionais SET aceitou_termo_em = $1 WHERE id = '33333333-3333-4333-8333-333333333304'`,
+      [prevTermoEm]
     );
-    console.log('♻️  Estado inicial de teste da MAT-TEC-004 restaurado (aceitou_termo_em = NULL).');
+    console.log('♻️  Estado anterior da MAT-TEC-004 restaurado.');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     await pool.end();

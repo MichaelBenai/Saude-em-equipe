@@ -12,11 +12,32 @@ import { relatoriosRoutes } from './routes/relatoriosRoutes';
 export function createApp() {
   const app = express();
 
+  const allowedOrigins = env.CORS_ORIGIN.split(',').map((o) => o.trim());
+  const localExpoOriginPattern =
+    /^(https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+)(:\d+)?|exp:\/\/.+)$/;
+
   app.disable('x-powered-by');
+  // Necessário atrás do proxy HTTPS do Railway para IP real em logs_auditoria e rate-limit
+  app.set('trust proxy', 1);
   app.use(helmet());
   app.use(
     cors({
-      origin: env.CORS_ORIGIN.split(',').map((o) => o.trim()),
+      origin: (origin, callback) => {
+        // Apps nativos (Expo Go Android/iOS) não enviam header Origin
+        if (!origin) {
+          callback(null, true);
+          return;
+        }
+        if (
+          allowedOrigins.includes('*') ||
+          allowedOrigins.includes(origin) ||
+          localExpoOriginPattern.test(origin)
+        ) {
+          callback(null, true);
+          return;
+        }
+        callback(new Error('Origem não autorizada pelo CORS'));
+      },
       credentials: false,
     })
   );

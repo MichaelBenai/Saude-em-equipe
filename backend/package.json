@@ -8,6 +8,7 @@
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
     "build": "tsc",
+    "db:setup": "tsc && node dist/scripts/dbSetup.js",
     "verify:security": "tsc && node dist/scripts/verifySecurity.js"
   },
   "dependencies": {

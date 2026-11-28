@@ -2,6 +2,13 @@
 
 Todas as mudanças relevantes deste projeto são documentadas neste arquivo seguindo o padrão [Semantic Versioning](https://semver.org/lang/pt-BR/).
 
+## [1.1.0] - 2026-11-28
+
+### Adicionado
+- **Etapa 1 (Banco e Seed LGPD):** `docker-compose.yml` com PostgreSQL 16 (`127.0.0.1`), migration `001_initial_schema.sql` com as 6 tabelas centrais, travas de Soft Delete, append-only em `logs_auditoria`, isolamento por chaves compostas e seed fictício (`001_pilot_seed.sql`).
+- **Etapa 2 (API Backend Segura):** API Node.js + TypeScript (`backend/`) com login fechado, JWT de 30 minutos, trava de primeiro acesso (`aceitou_termo_em`), RBAC fechado, isolamento estrito por `unidade_id` / `equipe_id`, auditoria automática e 16 testes de segurança (`npm run verify:security`).
+- **Etapa 3 (App Integrado à API):** telas de Login Fechado, Termo de Confidencialidade obrigatório, Painel de Demandas com lista fechada e limite de 200 caracteres, Pacientes isolados à equipe (sem dados clínicos), Agenda da Equipe, Gestão de Profissionais com Soft Delete (Gestor) e Relatórios 100% anonimizados (Gestor).
+
 ## [1.0.0] - 2026-11-23
 
 ### Adicionado

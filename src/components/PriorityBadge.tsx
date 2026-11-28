@@ -1,9 +1,15 @@
 import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { colors, radius } from '../theme/theme';
-import { PriorityLevel } from '../types/models';
 
-type BadgeVariant = PriorityLevel | 'concluido' | 'resolvida' | 'em_andamento';
+type BadgeVariant =
+  | 'urgente'
+  | 'atencao'
+  | 'programado'
+  | 'rotina'
+  | 'concluido'
+  | 'resolvida'
+  | 'em_andamento';
 
 interface PriorityBadgeProps {
   variant: BadgeVariant;

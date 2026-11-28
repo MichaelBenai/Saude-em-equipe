@@ -1,6 +1,8 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   Modal,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -9,122 +11,183 @@ import {
   View,
 } from 'react-native';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect } from '@react-navigation/native';
 import { AppHeader } from '../components/AppHeader';
 import { PriorityBadge } from '../components/PriorityBadge';
 import { SegmentedTabs } from '../components/SegmentedTabs';
-import { useAppData } from '../context/AppDataContext';
+import { useAuth } from '../context/AuthContext';
+import { apiClient, ApiError } from '../services/apiClient';
 import { colors, radius, shadow, spacing } from '../theme/theme';
-import { AcsDemand, DemandCategory, DemandStatus } from '../types/models';
+import {
+  ApiDemanda,
+  ApiPaciente,
+  CATEGORIA_LABELS,
+  CategoriaDemanda,
+  PRIORIDADE_LABELS,
+  PrioridadeDemanda,
+  StatusDemanda,
+} from '../types/api';
 
-const DEMAND_CAT_META: Record<
-  DemandCategory,
-  {
-    label: string;
-    icon: keyof typeof MaterialCommunityIcons.glyphMap;
-    bg: string;
-    color: string;
-  }
-> = {
-  puerpera: {
-    label: 'Gestante/Puérpera',
-    icon: 'human-pregnant',
-    bg: '#FCE4EC',
-    color: '#D81B60',
-  },
-  hipertenso: {
-    label: 'Crônico/HAS',
-    icon: 'heart-pulse',
-    bg: '#FFEBEE',
-    color: '#E53935',
-  },
-  vacinacao: {
-    label: 'Vacinação',
-    icon: 'needle',
-    bg: '#E3F2FD',
-    color: '#1E88E5',
-  },
-  visita: {
-    label: 'Visita/Curativo',
-    icon: 'home-heart',
-    bg: '#E8F5E9',
-    color: '#2E7D32',
-  },
-  outros: {
-    label: 'Outra demanda',
-    icon: 'clipboard-text',
-    bg: '#EDE7F6',
-    color: '#674AB8',
-  },
-};
+const CATEGORIAS_LIST = Object.keys(CATEGORIA_LABELS) as CategoriaDemanda[];
+const PRIORIDADES_LIST: PrioridadeDemanda[] = [
+  'Urgente',
+  'Atencao',
+  'Programado',
+  'Rotina',
+];
+
+function mapPriorityToBadge(
+  p: PrioridadeDemanda
+): 'urgente' | 'atencao' | 'programado' | 'rotina' {
+  if (p === 'Urgente') return 'urgente';
+  if (p === 'Atencao') return 'atencao';
+  if (p === 'Programado') return 'programado';
+  return 'rotina';
+}
 
 export const DemandsScreen: React.FC = () => {
-  const navigation = useNavigation();
-  const { db, receivedDemandsCount, addDemand, updateDemandStatus } = useAppData();
+  const { user } = useAuth();
+  const canCreateOrConclude =
+    user?.cargo === 'Medico' || user?.cargo === 'Enfermeiro';
 
-  const [tab, setTab] = useState<DemandStatus>('recebida');
-  const [selectedDemand, setSelectedDemand] = useState<AcsDemand | null>(null);
-  const [feedbackDraft, setFeedbackDraft] = useState('');
+  const [tab, setTab] = useState<'Recebida' | 'Em_Andamento' | 'Resolvida'>(
+    'Recebida'
+  );
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [priorityFilter, setPriorityFilter] = useState<
+    PrioridadeDemanda | 'Todas'
+  >('Todas');
+  const [categoryFilter, setCategoryFilter] = useState<
+    CategoriaDemanda | 'Todas'
+  >('Todas');
 
-  // Modal + Nova demanda (ACS)
+  const [demands, setDemands] = useState<ApiDemanda[]>([]);
+  const [patients, setPatients] = useState<ApiPaciente[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // Modal detalhes / atualizar status
+  const [selected, setSelected] = useState<ApiDemanda | null>(null);
+  const [obsDraft, setObsDraft] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  // Modal criar demanda (Médico / Enfermeiro)
   const [createVisible, setCreateVisible] = useState(false);
-  const [category, setCategory] = useState<DemandCategory>('puerpera');
-  const [patientName, setPatientName] = useState('');
-  const [microarea, setMicroarea] = useState('Microárea 02');
-  const [acsName, setAcsName] = useState('Carla');
-  const [description, setDescription] = useState('');
-  const [priority, setPriority] = useState<'urgente' | 'atencao' | 'rotina'>(
-    'atencao'
+  const [newPatientId, setNewPatientId] = useState('');
+  const [newCategoria, setNewCategoria] =
+    useState<CategoriaDemanda>('Puerperio');
+  const [newPrioridade, setNewPrioridade] =
+    useState<PrioridadeDemanda>('Atencao');
+  const [newDataPrevista, setNewDataPrevista] = useState('');
+  const [newObs, setNewObs] = useState('');
+
+  const loadData = useCallback(async (isPull = false) => {
+    if (isPull) setRefreshing(true);
+    else setLoading(true);
+    setError(null);
+    try {
+      const [demRes, pacRes] = await Promise.all([
+        apiClient.listDemandas(),
+        apiClient.listPacientes(),
+      ]);
+      setDemands(demRes.demandas);
+      setPatients(pacRes.pacientes);
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : 'Erro ao carregar demandas da equipe.'
+      );
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      void loadData(false);
+    }, [loadData])
   );
 
-  const demandsInTab = useMemo(
-    () => db.demands.filter((d) => d.status === tab),
-    [db.demands, tab]
+  const recebidasCount = useMemo(
+    () => demands.filter((d) => d.status === 'Recebida').length,
+    [demands]
   );
 
-  const openDetailModal = (demand: AcsDemand) => {
-    setSelectedDemand(demand);
-    setFeedbackDraft(demand.nurseFeedback ?? '');
-  };
-
-  const handleStatusUpdate = (nextStatus: DemandStatus) => {
-    if (!selectedDemand) return;
-    updateDemandStatus(selectedDemand.id, nextStatus, feedbackDraft.trim());
-    setSelectedDemand(null);
-    setTab(nextStatus);
-  };
-
-  const handleCreateDemand = () => {
-    if (!patientName.trim() || !description.trim()) return;
-    const prefixMap: Record<DemandCategory, string> = {
-      puerpera: 'Gestante/Puérpera',
-      hipertenso: 'Crônico',
-      vacinacao: 'Vacinação',
-      visita: 'Visita',
-      outros: 'Demanda',
-    };
-    addDemand({
-      category,
-      title: `${prefixMap[category]} – ${patientName.trim()}`,
-      patientName: patientName.trim(),
-      microarea: microarea.trim() || 'Microárea 01',
-      acsName: acsName.trim() || 'ACS',
-      description: description.trim(),
-      priority,
+  const filtered = useMemo(() => {
+    return demands.filter((d) => {
+      if (d.status !== tab) return false;
+      if (priorityFilter !== 'Todas' && d.prioridade !== priorityFilter) {
+        return false;
+      }
+      if (categoryFilter !== 'Todas' && d.categoria !== categoryFilter) {
+        return false;
+      }
+      return true;
     });
-    setPatientName('');
-    setDescription('');
-    setPriority('atencao');
-    setTab('recebida');
-    setCreateVisible(false);
+  }, [demands, tab, priorityFilter, categoryFilter]);
+
+  const handleUpdateStatus = async (nextStatus: StatusDemanda) => {
+    if (!selected) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await apiClient.updateDemandaStatus(selected.id, {
+        status: nextStatus,
+        obs_operacional: obsDraft.trim() || null,
+      });
+      setSelected(null);
+      if (nextStatus !== 'Cancelada') setTab(nextStatus);
+      await loadData(false);
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : 'Não foi possível atualizar a demanda.'
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleCreateDemand = async () => {
+    if (!newPatientId) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await apiClient.createDemanda({
+        paciente_id: newPatientId,
+        categoria: newCategoria,
+        prioridade: newPrioridade,
+        data_prevista: newDataPrevista.trim() || null,
+        obs_operacional: newObs.trim() || null,
+      });
+      setNewPatientId('');
+      setNewDataPrevista('');
+      setNewObs('');
+      setCreateVisible(false);
+      setTab('Recebida');
+      await loadData(false);
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : 'Erro ao criar demanda na API.'
+      );
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
     <View style={styles.screen}>
       <AppHeader
-        title="Demandas do ACS"
-        subtitle="Comunicação e retorno com a Enfermagem"
-        onBack={() => navigation.goBack()}
+        title="Painel de Demandas"
+        subtitle="Isolado à sua equipe • Lista fechada LGPD"
+        rightIcon="filter"
+        onRightPress={() => setFilterOpen((prev) => !prev)}
       />
 
       <SegmentedTabs
@@ -132,120 +195,182 @@ export const DemandsScreen: React.FC = () => {
         onSelect={setTab}
         options={[
           {
-            key: 'recebida',
+            key: 'Recebida',
             label: 'Recebidas',
-            badgeCount: receivedDemandsCount,
+            badgeCount: recebidasCount,
             highlightRedBadge: true,
           },
-          { key: 'em_andamento', label: 'Em andamento' },
-          { key: 'resolvida', label: 'Resolvidas' },
+          { key: 'Em_Andamento', label: 'Em andamento' },
+          { key: 'Resolvida', label: 'Resolvidas' },
         ]}
       />
+
+      {filterOpen ? (
+        <View style={styles.filtersBox}>
+          <Text style={styles.filterTitle}>Filtrar por prioridade</Text>
+          <View style={styles.chipsRow}>
+            {(['Todas', ...PRIORIDADES_LIST] as const).map((p) => {
+              const active = priorityFilter === p;
+              return (
+                <TouchableOpacity
+                  key={p}
+                  style={[styles.chip, active && styles.chipActive]}
+                  onPress={() => setPriorityFilter(p)}
+                >
+                  <Text style={[styles.chipText, active && styles.chipTextActive]}>
+                    {p === 'Todas' ? 'Todas' : PRIORIDADE_LABELS[p]}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+
+          <Text style={styles.filterTitle}>Filtrar por categoria</Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+            <View style={styles.chipsRow}>
+              {(['Todas', ...CATEGORIAS_LIST] as const).map((c) => {
+                const active = categoryFilter === c;
+                return (
+                  <TouchableOpacity
+                    key={c}
+                    style={[styles.chip, active && styles.chipActive]}
+                    onPress={() => setCategoryFilter(c)}
+                  >
+                    <Text
+                      style={[styles.chipText, active && styles.chipTextActive]}
+                    >
+                      {c === 'Todas' ? 'Todas' : CATEGORIA_LABELS[c]}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </ScrollView>
+        </View>
+      ) : null}
+
+      {error ? (
+        <View style={styles.errorBox}>
+          <Text style={styles.errorText}>{error}</Text>
+        </View>
+      ) : null}
 
       <ScrollView
         contentContainerStyle={styles.listContent}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => void loadData(true)}
+            tintColor={colors.royalBright}
+          />
+        }
       >
-        {demandsInTab.length === 0 ? (
+        {loading ? (
+          <ActivityIndicator
+            size="large"
+            color={colors.royalBright}
+            style={{ marginTop: 32 }}
+          />
+        ) : filtered.length === 0 ? (
           <View style={styles.emptyBox}>
             <Ionicons
               name="chatbubbles-outline"
-              size={48}
+              size={46}
               color={colors.borderStrong}
             />
-            <Text style={styles.emptyTitle}>Sem demandas nesta etapa</Text>
+            <Text style={styles.emptyTitle}>Nenhuma demanda encontrada</Text>
             <Text style={styles.emptySub}>
-              As demandas registradas pelos ACS aparecem aqui para triagem e
-              retorno da enfermagem.
+              Ajuste os filtros ou aguarde novas demandas da sua equipe.
             </Text>
           </View>
         ) : (
-          demandsInTab.map((demand) => {
-            const cat = DEMAND_CAT_META[demand.category];
-            return (
-              <TouchableOpacity
-                key={demand.id}
-                style={styles.card}
-                onPress={() => openDetailModal(demand)}
-                activeOpacity={0.82}
-              >
-                <View style={[styles.catIconWrap, { backgroundColor: cat.bg }]}>
-                  <MaterialCommunityIcons
-                    name={cat.icon}
-                    size={26}
-                    color={cat.color}
-                  />
-                </View>
-
-                <View style={styles.cardBody}>
-                  <View style={styles.cardTopRow}>
-                    <Text style={styles.cardTitle} numberOfLines={1}>
-                      {demand.title}
-                    </Text>
-                    <PriorityBadge variant={demand.priority} />
-                  </View>
-
-                  <Text style={styles.acsMeta}>
-                    {demand.microarea} • ACS: {demand.acsName}
-                  </Text>
-
-                  <Text style={styles.description} numberOfLines={2}>
-                    {demand.description}
-                  </Text>
-
-                  {demand.nurseFeedback ? (
-                    <View style={styles.feedbackPreview}>
-                      <Ionicons
-                        name="return-down-forward"
-                        size={14}
-                        color={colors.royal}
-                      />
-                      <Text style={styles.feedbackPreviewText} numberOfLines={1}>
-                        Retorno: {demand.nurseFeedback}
-                      </Text>
-                    </View>
-                  ) : null}
-
-                  <Text style={styles.timestamp}>{demand.createdLabel}</Text>
-                </View>
-
-                <Ionicons
-                  name="chevron-forward"
-                  size={20}
-                  color={colors.textMuted}
+          filtered.map((item) => (
+            <TouchableOpacity
+              key={item.id}
+              style={styles.card}
+              onPress={() => {
+                setSelected(item);
+                setObsDraft(item.obs_operacional ?? '');
+              }}
+              activeOpacity={0.82}
+            >
+              <View style={styles.iconCircle}>
+                <MaterialCommunityIcons
+                  name="clipboard-pulse-outline"
+                  size={24}
+                  color={colors.royal}
                 />
-              </TouchableOpacity>
-            );
-          })
+              </View>
+
+              <View style={styles.cardBody}>
+                <View style={styles.cardTop}>
+                  <Text style={styles.cardTitle} numberOfLines={1}>
+                    {CATEGORIA_LABELS[item.categoria]}
+                  </Text>
+                  <PriorityBadge variant={mapPriorityToBadge(item.prioridade)} />
+                </View>
+
+                <Text style={styles.patientLine}>
+                  {item.paciente_nome} • {item.microarea}
+                </Text>
+
+                {item.obs_operacional ? (
+                  <Text style={styles.obsText} numberOfLines={2}>
+                    {item.obs_operacional}
+                  </Text>
+                ) : null}
+
+                <Text style={styles.dateLine}>
+                  Previsão:{' '}
+                  {item.data_prevista
+                    ? item.data_prevista.slice(0, 10)
+                    : 'Sem data definida'}
+                </Text>
+              </View>
+
+              <Ionicons
+                name="chevron-forward"
+                size={20}
+                color={colors.textMuted}
+              />
+            </TouchableOpacity>
+          ))
         )}
       </ScrollView>
 
-      {/* Botão azul inferior: + Nova demanda (ACS) */}
-      <View style={styles.footerBar}>
-        <TouchableOpacity
-          style={styles.primaryCta}
-          onPress={() => setCreateVisible(true)}
-          activeOpacity={0.85}
-        >
-          <Ionicons name="add" size={22} color={colors.white} />
-          <Text style={styles.primaryCtaText}>Nova demanda (ACS)</Text>
-        </TouchableOpacity>
-      </View>
+      {canCreateOrConclude ? (
+        <View style={styles.footerBar}>
+          <TouchableOpacity
+            style={styles.ctaBtn}
+            onPress={() => {
+              if (patients.length > 0 && !newPatientId) {
+                setNewPatientId(patients[0].id);
+              }
+              setCreateVisible(true);
+            }}
+            activeOpacity={0.85}
+          >
+            <Ionicons name="add" size={22} color={colors.white} />
+            <Text style={styles.ctaText}>Nova demanda da equipe</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
 
-      {/* Modal de Retorno da Enfermagem e alteração de situação */}
+      {/* Modal de atualização de status / obs logística */}
       <Modal
-        visible={selectedDemand !== null}
+        visible={selected !== null}
         animationType="slide"
         transparent
-        onRequestClose={() => setSelectedDemand(null)}
+        onRequestClose={() => setSelected(null)}
       >
         <View style={styles.modalBackdrop}>
           <View style={styles.modalSheet}>
-            {selectedDemand ? (
+            {selected ? (
               <>
                 <View style={styles.modalHeader}>
-                  <Text style={styles.modalTitle}>Retorno da Enfermagem</Text>
-                  <TouchableOpacity onPress={() => setSelectedDemand(null)}>
+                  <Text style={styles.modalTitle}>Atualizar Demanda</Text>
+                  <TouchableOpacity onPress={() => setSelected(null)}>
                     <Ionicons
                       name="close"
                       size={24}
@@ -255,74 +380,58 @@ export const DemandsScreen: React.FC = () => {
                 </View>
 
                 <ScrollView showsVerticalScrollIndicator={false}>
-                  <View style={styles.detailSummary}>
-                    <View style={styles.detailTop}>
-                      <Text style={styles.detailName}>
-                        {selectedDemand.title}
-                      </Text>
-                      <PriorityBadge variant={selectedDemand.priority} />
-                    </View>
-                    <Text style={styles.detailArea}>
-                      {selectedDemand.microarea} • ACS: {selectedDemand.acsName} •{' '}
-                      {selectedDemand.createdLabel}
+                  <View style={styles.detailBox}>
+                    <Text style={styles.detailCat}>
+                      {CATEGORIA_LABELS[selected.categoria]}
                     </Text>
-                    <Text style={styles.detailDesc}>
-                      {selectedDemand.description}
+                    <Text style={styles.detailPatient}>
+                      {selected.paciente_nome} • {selected.microarea}
                     </Text>
                   </View>
 
-                  <Text style={styles.fieldLabel}>
-                    Conduta / retorno para o ACS
-                  </Text>
+                  <View style={styles.labelRow}>
+                    <Text style={styles.fieldLabel}>
+                      Observação operacional (somente logística)
+                    </Text>
+                    <Text style={styles.charCounter}>{obsDraft.length}/200</Text>
+                  </View>
                   <TextInput
                     style={[styles.input, styles.textArea]}
-                    value={feedbackDraft}
-                    onChangeText={setFeedbackDraft}
-                    placeholder="Ex.: Consulta encaixada para hoje às 14h. Orientar paciente a trazer caderneta."
-                    placeholderTextColor={colors.textMuted}
+                    value={obsDraft}
+                    onChangeText={(txt) => setObsDraft(txt.slice(0, 200))}
+                    maxLength={200}
                     multiline
+                    placeholder="Ex.: Portão azul nos fundos; familiar presente pela manhã. NÃO informe dados clínicos."
+                    placeholderTextColor={colors.textMuted}
                   />
 
-                  <Text style={styles.fieldLabel}>Atualizar situação</Text>
-                  <View style={styles.statusActions}>
+                  <Text style={styles.fieldLabel}>Ações permitidas ao seu cargo</Text>
+                  <View style={styles.actionsRow}>
                     <TouchableOpacity
-                      style={[styles.statusBtn, styles.statusBtnProgress]}
-                      onPress={() => handleStatusUpdate('em_andamento')}
+                      style={[styles.statusBtn, styles.btnProgress]}
+                      onPress={() => void handleUpdateStatus('Em_Andamento')}
+                      disabled={saving}
                     >
-                      <Ionicons
-                        name="sync-outline"
-                        size={18}
-                        color={colors.attentionText}
-                      />
-                      <Text style={styles.statusBtnProgressText}>
-                        Em andamento
-                      </Text>
+                      <Text style={styles.btnProgressText}>Em andamento</Text>
                     </TouchableOpacity>
 
-                    <TouchableOpacity
-                      style={[styles.statusBtn, styles.statusBtnResolved]}
-                      onPress={() => handleStatusUpdate('resolvida')}
-                    >
-                      <Ionicons
-                        name="checkmark-circle-outline"
-                        size={18}
-                        color={colors.white}
-                      />
-                      <Text style={styles.statusBtnResolvedText}>
-                        Marcar resolvida
-                      </Text>
-                    </TouchableOpacity>
+                    {canCreateOrConclude ? (
+                      <TouchableOpacity
+                        style={[styles.statusBtn, styles.btnDone]}
+                        onPress={() => void handleUpdateStatus('Resolvida')}
+                        disabled={saving}
+                      >
+                        <Text style={styles.btnDoneText}>Concluir demanda</Text>
+                      </TouchableOpacity>
+                    ) : null}
                   </View>
 
-                  {selectedDemand.status !== 'recebida' ? (
-                    <TouchableOpacity
-                      style={styles.reopenLink}
-                      onPress={() => handleStatusUpdate('recebida')}
-                    >
-                      <Text style={styles.reopenLinkText}>
-                        Voltar para Recebidas
-                      </Text>
-                    </TouchableOpacity>
+                  {!canCreateOrConclude ? (
+                    <Text style={styles.rbacHint}>
+                      RBAC: Técnico/ACS podem atualizar andamento e observação
+                      logística. A conclusão final é exclusiva de Médico ou
+                      Enfermeiro.
+                    </Text>
                   ) : null}
                 </ScrollView>
               </>
@@ -331,7 +440,7 @@ export const DemandsScreen: React.FC = () => {
         </View>
       </Modal>
 
-      {/* Modal + Nova demanda (ACS) */}
+      {/* Modal + Nova demanda (Médico / Enfermeiro) */}
       <Modal
         visible={createVisible}
         animationType="slide"
@@ -341,120 +450,123 @@ export const DemandsScreen: React.FC = () => {
         <View style={styles.modalBackdrop}>
           <View style={styles.modalSheet}>
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>Nova Demanda (ACS)</Text>
+              <Text style={styles.modalTitle}>Nova Demanda (Lista Fechada)</Text>
               <TouchableOpacity onPress={() => setCreateVisible(false)}>
                 <Ionicons name="close" size={24} color={colors.textSecondary} />
               </TouchableOpacity>
             </View>
 
             <ScrollView showsVerticalScrollIndicator={false}>
-              <Text style={styles.fieldLabel}>Categoria</Text>
-              <View style={styles.chipsWrap}>
-                {(Object.keys(DEMAND_CAT_META) as DemandCategory[]).map(
-                  (catKey) => {
-                    const active = category === catKey;
+              <Text style={styles.fieldLabel}>Paciente da sua equipe *</Text>
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={{ marginBottom: 6 }}
+              >
+                <View style={styles.chipsRow}>
+                  {patients.map((p) => {
+                    const active = newPatientId === p.id;
                     return (
                       <TouchableOpacity
-                        key={catKey}
-                        style={[styles.chip, active && styles.chipSelected]}
-                        onPress={() => setCategory(catKey)}
+                        key={p.id}
+                        style={[styles.chip, active && styles.chipActive]}
+                        onPress={() => setNewPatientId(p.id)}
                       >
                         <Text
                           style={[
-                            styles.chipLabel,
-                            active && styles.chipLabelSelected,
+                            styles.chipText,
+                            active && styles.chipTextActive,
                           ]}
                         >
-                          {DEMAND_CAT_META[catKey].label}
+                          {p.nome}
                         </Text>
                       </TouchableOpacity>
                     );
-                  }
-                )}
-              </View>
-
-              <Text style={styles.fieldLabel}>Nome do paciente *</Text>
-              <TextInput
-                style={styles.input}
-                value={patientName}
-                onChangeText={setPatientName}
-                placeholder="Ex.: Maria Lúcia"
-                placeholderTextColor={colors.textMuted}
-              />
-
-              <View style={styles.rowInputs}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.fieldLabel}>Microárea</Text>
-                  <TextInput
-                    style={styles.input}
-                    value={microarea}
-                    onChangeText={setMicroarea}
-                    placeholder="Microárea 02"
-                    placeholderTextColor={colors.textMuted}
-                  />
+                  })}
                 </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.fieldLabel}>ACS responsável</Text>
-                  <TextInput
-                    style={styles.input}
-                    value={acsName}
-                    onChangeText={setAcsName}
-                    placeholder="Carla"
-                    placeholderTextColor={colors.textMuted}
-                  />
-                </View>
-              </View>
+              </ScrollView>
 
-              <Text style={styles.fieldLabel}>Prioridade</Text>
-              <View style={styles.chipsWrap}>
-                {(
-                  [
-                    { key: 'urgente', label: 'Urgente' },
-                    { key: 'atencao', label: 'Atenção' },
-                    { key: 'rotina', label: 'Rotina' },
-                  ] as const
-                ).map((p) => {
-                  const active = priority === p.key;
+              <Text style={styles.fieldLabel}>Categoria (lista fechada LGPD) *</Text>
+              <View style={styles.chipsRow}>
+                {CATEGORIAS_LIST.map((cat) => {
+                  const active = newCategoria === cat;
                   return (
                     <TouchableOpacity
-                      key={p.key}
-                      style={[styles.chip, active && styles.chipSelected]}
-                      onPress={() => setPriority(p.key)}
+                      key={cat}
+                      style={[styles.chip, active && styles.chipActive]}
+                      onPress={() => setNewCategoria(cat)}
                     >
                       <Text
                         style={[
-                          styles.chipLabel,
-                          active && styles.chipLabelSelected,
+                          styles.chipText,
+                          active && styles.chipTextActive,
                         ]}
                       >
-                        {p.label}
+                        {CATEGORIA_LABELS[cat]}
                       </Text>
                     </TouchableOpacity>
                   );
                 })}
               </View>
 
-              <Text style={styles.fieldLabel}>Descrição da demanda *</Text>
+              <Text style={styles.fieldLabel}>Prioridade</Text>
+              <View style={styles.chipsRow}>
+                {PRIORIDADES_LIST.map((p) => {
+                  const active = newPrioridade === p;
+                  return (
+                    <TouchableOpacity
+                      key={p}
+                      style={[styles.chip, active && styles.chipActive]}
+                      onPress={() => setNewPrioridade(p)}
+                    >
+                      <Text
+                        style={[
+                          styles.chipText,
+                          active && styles.chipTextActive,
+                        ]}
+                      >
+                        {PRIORIDADE_LABELS[p]}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              <Text style={styles.fieldLabel}>Data prevista (YYYY-MM-DD)</Text>
+              <TextInput
+                style={styles.input}
+                value={newDataPrevista}
+                onChangeText={setNewDataPrevista}
+                placeholder="Ex.: 2026-12-01"
+                placeholderTextColor={colors.textMuted}
+              />
+
+              <View style={styles.labelRow}>
+                <Text style={styles.fieldLabel}>
+                  Observação logística (sem dados clínicos)
+                </Text>
+                <Text style={styles.charCounter}>{newObs.length}/200</Text>
+              </View>
               <TextInput
                 style={[styles.input, styles.textArea]}
-                value={description}
-                onChangeText={setDescription}
-                placeholder="Descreva a necessidade identificada na visita domiciliar..."
-                placeholderTextColor={colors.textMuted}
+                value={newObs}
+                onChangeText={(txt) => setNewObs(txt.slice(0, 200))}
+                maxLength={200}
                 multiline
+                placeholder="Ex.: Visitar após 14h, confirmar cuidador."
+                placeholderTextColor={colors.textMuted}
               />
 
               <TouchableOpacity
                 style={[
                   styles.submitBtn,
-                  (!patientName.trim() || !description.trim()) &&
-                    styles.submitBtnDisabled,
+                  (!newPatientId || saving) && styles.submitDisabled,
                 ]}
-                onPress={handleCreateDemand}
-                disabled={!patientName.trim() || !description.trim()}
+                onPress={() => void handleCreateDemand()}
+                disabled={!newPatientId || saving}
               >
-                <Text style={styles.submitBtnText}>
-                  Enviar demanda à Enfermagem
+                <Text style={styles.submitText}>
+                  {saving ? 'Salvando...' : 'Criar demanda'}
                 </Text>
               </TouchableOpacity>
             </ScrollView>
@@ -470,29 +582,74 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: colors.background,
   },
+  filtersBox: {
+    backgroundColor: colors.surfaceMuted,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.md,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.border,
+    gap: 8,
+  },
+  filterTitle: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.textSecondary,
+  },
+  chipsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  chip: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: radius.pill,
+    backgroundColor: colors.white,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+  },
+  chipActive: {
+    backgroundColor: colors.royalBright,
+    borderColor: colors.royalBright,
+  },
+  chipText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.textSecondary,
+  },
+  chipTextActive: {
+    color: colors.white,
+  },
+  errorBox: {
+    backgroundColor: colors.urgentSoft,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: 8,
+  },
+  errorText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#B71C1C',
+  },
   listContent: {
     padding: spacing.lg,
-    paddingBottom: 100,
+    paddingBottom: 96,
     gap: spacing.md,
   },
   emptyBox: {
     alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 48,
-    paddingHorizontal: 24,
+    paddingVertical: 44,
   },
   emptyTitle: {
     fontSize: 16,
     fontWeight: '700',
     color: colors.textPrimary,
-    marginTop: 12,
+    marginTop: 10,
   },
   emptySub: {
     fontSize: 13,
     color: colors.textMuted,
     textAlign: 'center',
-    marginTop: 6,
-    lineHeight: 19,
+    marginTop: 4,
   },
   card: {
     flexDirection: 'row',
@@ -505,10 +662,11 @@ const styles = StyleSheet.create({
     gap: 12,
     ...shadow.card,
   },
-  catIconWrap: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
+  iconCircle: {
+    width: 46,
+    height: 46,
+    borderRadius: 23,
+    backgroundColor: colors.skySoft,
     alignItems: 'center',
     justifyContent: 'center',
     alignSelf: 'flex-start',
@@ -517,7 +675,7 @@ const styles = StyleSheet.create({
     flex: 1,
     gap: 3,
   },
-  cardTopRow: {
+  cardTop: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -529,37 +687,21 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: colors.textPrimary,
   },
-  acsMeta: {
+  patientLine: {
     fontSize: 12,
     fontWeight: '700',
     color: colors.royal,
   },
-  description: {
+  obsText: {
     fontSize: 13,
-    color: colors.textPrimary,
+    color: colors.textSecondary,
     lineHeight: 18,
     marginTop: 2,
   },
-  feedbackPreview: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: colors.skySoft,
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    borderRadius: radius.sm,
-    marginTop: 4,
-  },
-  feedbackPreviewText: {
-    flex: 1,
-    fontSize: 12,
-    color: colors.navy,
-    fontWeight: '600',
-  },
-  timestamp: {
-    fontSize: 12,
+  dateLine: {
+    fontSize: 11,
     color: colors.textMuted,
-    marginTop: 4,
+    marginTop: 3,
   },
   footerBar: {
     position: 'absolute',
@@ -571,7 +713,7 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: colors.border,
   },
-  primaryCta: {
+  ctaBtn: {
     backgroundColor: colors.royalBright,
     borderRadius: radius.md,
     paddingVertical: 14,
@@ -581,9 +723,9 @@ const styles = StyleSheet.create({
     gap: 6,
     ...shadow.floating,
   },
-  primaryCtaText: {
+  ctaText: {
     color: colors.white,
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: '800',
   },
   modalBackdrop: {
@@ -600,8 +742,8 @@ const styles = StyleSheet.create({
   },
   modalHeader: {
     flexDirection: 'row',
-    alignItems: 'center',
     justifyContent: 'space-between',
+    alignItems: 'center',
     marginBottom: spacing.md,
   },
   modalTitle: {
@@ -609,37 +751,30 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: colors.textPrimary,
   },
-  detailSummary: {
+  detailBox: {
     backgroundColor: colors.surfaceMuted,
     borderRadius: radius.md,
     padding: spacing.md,
     borderWidth: 1,
     borderColor: colors.border,
-    marginBottom: 8,
   },
-  detailTop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  detailName: {
-    flex: 1,
+  detailCat: {
     fontSize: 16,
     fontWeight: '800',
     color: colors.textPrimary,
   },
-  detailArea: {
-    fontSize: 12,
-    color: colors.royal,
+  detailPatient: {
+    fontSize: 13,
     fontWeight: '600',
+    color: colors.royal,
     marginTop: 4,
   },
-  detailDesc: {
-    fontSize: 14,
-    color: colors.textPrimary,
-    marginTop: 8,
-    lineHeight: 20,
+  labelRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 12,
+    marginBottom: 6,
   },
   fieldLabel: {
     fontSize: 12,
@@ -647,6 +782,11 @@ const styles = StyleSheet.create({
     color: colors.textSecondary,
     marginTop: 12,
     marginBottom: 6,
+  },
+  charCounter: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.royal,
   },
   input: {
     backgroundColor: colors.surfaceMuted,
@@ -659,76 +799,43 @@ const styles = StyleSheet.create({
     color: colors.textPrimary,
   },
   textArea: {
-    minHeight: 82,
+    minHeight: 78,
     textAlignVertical: 'top',
   },
-  rowInputs: {
-    flexDirection: 'row',
-    gap: spacing.md,
-  },
-  chipsWrap: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
-  chip: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderRadius: radius.pill,
-    backgroundColor: '#EBF0F7',
-  },
-  chipSelected: {
-    backgroundColor: colors.royalBright,
-  },
-  chipLabel: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: colors.textSecondary,
-  },
-  chipLabelSelected: {
-    color: colors.white,
-  },
-  statusActions: {
+  actionsRow: {
     flexDirection: 'row',
     gap: spacing.sm,
     marginTop: 6,
   },
   statusBtn: {
     flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
     paddingVertical: 13,
     borderRadius: radius.md,
-    gap: 6,
+    alignItems: 'center',
   },
-  statusBtnProgress: {
+  btnProgress: {
     backgroundColor: colors.attentionSoft,
     borderWidth: 1,
     borderColor: colors.attentionBg,
   },
-  statusBtnProgressText: {
+  btnProgressText: {
     fontSize: 13,
     fontWeight: '800',
     color: colors.attentionText,
   },
-  statusBtnResolved: {
+  btnDone: {
     backgroundColor: colors.successSolid,
   },
-  statusBtnResolvedText: {
+  btnDoneText: {
     fontSize: 13,
     fontWeight: '800',
     color: colors.white,
   },
-  reopenLink: {
-    alignItems: 'center',
-    paddingVertical: 12,
-    marginTop: 6,
-  },
-  reopenLinkText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: colors.royalBright,
+  rbacHint: {
+    fontSize: 12,
+    color: colors.textMuted,
+    marginTop: 12,
+    lineHeight: 17,
   },
   submitBtn: {
     backgroundColor: colors.royalBright,
@@ -738,10 +845,10 @@ const styles = StyleSheet.create({
     marginTop: spacing.xl,
     marginBottom: spacing.sm,
   },
-  submitBtnDisabled: {
+  submitDisabled: {
     opacity: 0.45,
   },
-  submitBtnText: {
+  submitText: {
     color: colors.white,
     fontSize: 15,
     fontWeight: '800',

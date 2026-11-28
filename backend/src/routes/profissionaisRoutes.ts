@@ -30,6 +30,29 @@ const criarProfissionalSchema = z
   .strict();
 
 /**
+ * GET /api/profissionais/equipes
+ * Lista as equipes ativas da UBS do Gestor para seleção no cadastro de profissionais.
+ */
+profissionaisRoutes.get('/equipes', async (req, res) => {
+  const user = req.user!;
+
+  try {
+    const result = await pool.query(
+      `SELECT id, nome, ativo
+         FROM equipes
+        WHERE unidade_id = $1 AND ativo = TRUE
+        ORDER BY nome ASC`,
+      [user.unidadeId]
+    );
+
+    res.status(200).json({ equipes: result.rows });
+  } catch (err) {
+    console.error('Erro ao listar equipes:', err);
+    res.status(500).json({ error: 'ERRO_INTERNO' });
+  }
+});
+
+/**
  * GET /api/profissionais
  * Lista os profissionais da mesma UBS do Gestor (nunca expõe senha_hash).
  */

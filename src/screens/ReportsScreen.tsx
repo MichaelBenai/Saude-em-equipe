@@ -1,179 +1,194 @@
-import React from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useState } from 'react';
+import {
+  ActivityIndicator,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect } from '@react-navigation/native';
 import { AppHeader } from '../components/AppHeader';
-import { useAppData } from '../context/AppDataContext';
-import { HEALTH_GROUPS } from '../data/seedData';
+import { apiClient, ApiError } from '../services/apiClient';
 import { colors, radius, shadow, spacing } from '../theme/theme';
+import {
+  ApiRelatorioResumo,
+  CATEGORIA_LABELS,
+  STATUS_LABELS,
+} from '../types/api';
 
 export const ReportsScreen: React.FC = () => {
-  const navigation = useNavigation();
-  const {
-    db,
-    totalPatientsCount,
-    getGroupCount,
-    pendingRemindersCount,
-    receivedDemandsCount,
-  } = useAppData();
+  const [report, setReport] = useState<ApiRelatorioResumo | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  const resolvedDemands = db.demands.filter((d) => d.status === 'resolvida').length;
-  const totalDemands = db.demands.length || 1;
-  const demandResolutionRate = Math.round((resolvedDemands / totalDemands) * 100);
+  const loadReport = useCallback(async (isPull = false) => {
+    if (isPull) setRefreshing(true);
+    else setLoading(true);
+    setError(null);
+    try {
+      const res = await apiClient.getRelatorioResumo();
+      setReport(res);
+    } catch (err) {
+      setError(
+        err instanceof ApiError
+          ? err.message
+          : 'Erro ao carregar indicadores anonimizados.'
+      );
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
 
-  const completedReminders = db.reminders.filter(
-    (r) => r.status === 'concluido'
-  ).length;
-  const totalReminders = db.reminders.length || 1;
-  const reminderCompletionRate = Math.round(
-    (completedReminders / totalReminders) * 100
+  useFocusEffect(
+    useCallback(() => {
+      void loadReport(false);
+    }, [loadReport])
   );
 
-  const groupMetrics = HEALTH_GROUPS.map((group) => {
-    const count = getGroupCount(group.id);
-    const pct = Math.min(100, Math.round((count / Math.max(totalPatientsCount, 1)) * 100 * 2.2));
-    return {
-      ...group,
-      count,
-      barPct: Math.max(18, pct),
-      accent: colors.groups[group.id].accent,
-    };
-  });
-
-  const apsGoals = [
-    {
-      label: 'Pré-natal com 6+ consultas',
-      value: 89,
-      color: '#D81B60',
-      target: 'Meta: 85%',
-    },
-    {
-      label: 'Hipertensos com PA aferida no semestre',
-      value: 78,
-      color: '#E53935',
-      target: 'Meta: 80%',
-    },
-    {
-      label: 'Cobertura vacinal infantil (0–4 anos)',
-      value: 94,
-      color: '#1E88E5',
-      target: 'Meta: 95%',
-    },
-    {
-      label: 'Visitas domiciliares de acamados em dia',
-      value: 92,
-      color: '#2E7D32',
-      target: 'Meta: 90%',
-    },
-  ];
+  const totalPatients =
+    report?.pacientes_por_equipe.reduce((s, e) => s + e.total_pacientes, 0) ?? 0;
+  const totalDemands =
+    report?.demandas_por_status.reduce((s, d) => s + d.total, 0) ?? 0;
 
   return (
     <View style={styles.screen}>
       <AppHeader
-        title="Relatórios e Indicadores"
-        subtitle={`${db.profile.unitName} • Visão Gerencial`}
-        onBack={() => navigation.goBack()}
+        title="Relatórios Anonimizados"
+        subtitle="Exclusivo Gestor • Zero dados nominais (LGPD)"
       />
 
       <ScrollView
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={() => void loadReport(true)}
+            tintColor={colors.royalBright}
+          />
+        }
       >
-        {/* Cards de KPIs principais */}
-        <View style={styles.kpiGrid}>
-          <View style={styles.kpiCard}>
-            <Ionicons name="people" size={22} color={colors.royalBright} />
-            <Text style={styles.kpiValue}>{totalPatientsCount}</Text>
-            <Text style={styles.kpiLabel}>Pacientes ativos</Text>
+        {error ? (
+          <View style={styles.errorBox}>
+            <Text style={styles.errorText}>{error}</Text>
           </View>
+        ) : null}
 
-          <View style={styles.kpiCard}>
-            <Ionicons name="chatbox-ellipses" size={22} color="#E91E63" />
-            <Text style={styles.kpiValue}>{receivedDemandsCount}</Text>
-            <Text style={styles.kpiLabel}>Demandas abertas</Text>
-          </View>
-
-          <View style={styles.kpiCard}>
-            <Ionicons name="notifications" size={22} color="#F59E0B" />
-            <Text style={styles.kpiValue}>{pendingRemindersCount}</Text>
-            <Text style={styles.kpiLabel}>Lembretes ativos</Text>
-          </View>
-
-          <View style={styles.kpiCard}>
-            <Ionicons name="checkmark-done" size={22} color={colors.successSolid} />
-            <Text style={styles.kpiValue}>{reminderCompletionRate}%</Text>
-            <Text style={styles.kpiLabel}>Lembretes concluídos</Text>
-          </View>
-        </View>
-
-        {/* Indicadores de qualidade da Atenção Primária */}
-        <View style={styles.sectionCard}>
-          <Text style={styles.sectionTitle}>Indicadores da Atenção Primária</Text>
-          <Text style={styles.sectionSub}>
-            Acompanhamento mensal de continuidade do cuidado na UBS
-          </Text>
-
-          <View style={styles.barsList}>
-            {apsGoals.map((goal) => (
-              <View key={goal.label} style={styles.barItem}>
-                <View style={styles.barHeader}>
-                  <Text style={styles.barLabel}>{goal.label}</Text>
-                  <Text style={styles.barPercent}>{goal.value}%</Text>
-                </View>
-                <View style={styles.barTrack}>
-                  <View
-                    style={[
-                      styles.barFill,
-                      { width: `${goal.value}%`, backgroundColor: goal.color },
-                    ]}
-                  />
-                </View>
-                <Text style={styles.barTarget}>{goal.target}</Text>
+        {loading ? (
+          <ActivityIndicator
+            size="large"
+            color={colors.royalBright}
+            style={{ marginTop: 32 }}
+          />
+        ) : report ? (
+          <>
+            <View style={styles.kpiRow}>
+              <View style={styles.kpiCard}>
+                <Ionicons name="people" size={22} color={colors.royalBright} />
+                <Text style={styles.kpiNum}>{totalPatients}</Text>
+                <Text style={styles.kpiLbl}>Pacientes (total)</Text>
               </View>
-            ))}
-          </View>
-        </View>
-
-        {/* Distribuição por grupos prioritários */}
-        <View style={styles.sectionCard}>
-          <Text style={styles.sectionTitle}>Distribuição por Grupos</Text>
-          <Text style={styles.sectionSub}>
-            Totais atualizados conforme cadastros da equipe
-          </Text>
-
-          <View style={styles.barsList}>
-            {groupMetrics.map((g) => (
-              <View key={g.id} style={styles.barItem}>
-                <View style={styles.barHeader}>
-                  <Text style={styles.barLabel}>{g.title}</Text>
-                  <Text style={styles.barPercent}>{g.count}</Text>
-                </View>
-                <View style={styles.barTrack}>
-                  <View
-                    style={[
-                      styles.barFill,
-                      { width: `${g.barPct}%`, backgroundColor: g.accent },
-                    ]}
-                  />
-                </View>
+              <View style={styles.kpiCard}>
+                <Ionicons name="layers" size={22} color="#2E7D32" />
+                <Text style={styles.kpiNum}>{report.total_equipes_ativas}</Text>
+                <Text style={styles.kpiLbl}>Equipes ativas</Text>
               </View>
-            ))}
-          </View>
-        </View>
+              <View style={styles.kpiCard}>
+                <Ionicons name="clipboard" size={22} color="#E91E63" />
+                <Text style={styles.kpiNum}>{totalDemands}</Text>
+                <Text style={styles.kpiLbl}>Demandas</Text>
+              </View>
+            </View>
 
-        {/* Fluxo ACS <-> Enfermagem */}
-        <View style={styles.highlightCard}>
-          <Ionicons name="pulse" size={26} color={colors.white} />
-          <View style={styles.highlightBody}>
-            <Text style={styles.highlightTitle}>
-              Fluxo ACS ↔ Enfermagem ({demandResolutionRate}% resolvidas)
-            </Text>
-            <Text style={styles.highlightSub}>
-              {resolvedDemands} de {db.demands.length} demandas já receberam
-              conduta e encerramento pela enfermagem.
-            </Text>
-          </View>
-        </View>
+            <View style={styles.sectionCard}>
+              <Text style={styles.sectionTitle}>Pacientes por Equipe</Text>
+              {report.pacientes_por_equipe.map((item) => {
+                const pct = Math.max(
+                  15,
+                  Math.round(
+                    (item.total_pacientes / Math.max(totalPatients, 1)) * 100
+                  )
+                );
+                return (
+                  <View key={item.equipe} style={styles.barItem}>
+                    <View style={styles.barHeader}>
+                      <Text style={styles.barLabel}>{item.equipe}</Text>
+                      <Text style={styles.barVal}>{item.total_pacientes}</Text>
+                    </View>
+                    <View style={styles.track}>
+                      <View
+                        style={[
+                          styles.fill,
+                          { width: `${pct}%`, backgroundColor: colors.royalBright },
+                        ]}
+                      />
+                    </View>
+                  </View>
+                );
+              })}
+            </View>
+
+            <View style={styles.sectionCard}>
+              <Text style={styles.sectionTitle}>Demandas por Situação</Text>
+              {report.demandas_por_status.map((item) => {
+                const pct = Math.max(
+                  12,
+                  Math.round((item.total / Math.max(totalDemands, 1)) * 100)
+                );
+                return (
+                  <View key={item.status} style={styles.barItem}>
+                    <View style={styles.barHeader}>
+                      <Text style={styles.barLabel}>
+                        {STATUS_LABELS[item.status]}
+                      </Text>
+                      <Text style={styles.barVal}>{item.total}</Text>
+                    </View>
+                    <View style={styles.track}>
+                      <View
+                        style={[
+                          styles.fill,
+                          { width: `${pct}%`, backgroundColor: '#2E7D32' },
+                        ]}
+                      />
+                    </View>
+                  </View>
+                );
+              })}
+            </View>
+
+            <View style={styles.sectionCard}>
+              <Text style={styles.sectionTitle}>Demandas por Categoria</Text>
+              {report.demandas_por_categoria.map((item) => {
+                const pct = Math.max(
+                  12,
+                  Math.round((item.total / Math.max(totalDemands, 1)) * 100)
+                );
+                return (
+                  <View key={item.categoria} style={styles.barItem}>
+                    <View style={styles.barHeader}>
+                      <Text style={styles.barLabel}>
+                        {CATEGORIA_LABELS[item.categoria]}
+                      </Text>
+                      <Text style={styles.barVal}>{item.total}</Text>
+                    </View>
+                    <View style={styles.track}>
+                      <View
+                        style={[
+                          styles.fill,
+                          { width: `${pct}%`, backgroundColor: '#D81B60' },
+                        ]}
+                      />
+                    </View>
+                  </View>
+                );
+              })}
+            </View>
+          </>
+        ) : null}
       </ScrollView>
     </View>
   );
@@ -187,34 +202,44 @@ const styles = StyleSheet.create({
   content: {
     padding: spacing.lg,
     paddingBottom: 32,
-    gap: spacing.lg,
-  },
-  kpiGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    justifyContent: 'space-between',
     gap: spacing.md,
   },
+  errorBox: {
+    backgroundColor: colors.urgentSoft,
+    padding: spacing.md,
+    borderRadius: radius.md,
+  },
+  errorText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#B71C1C',
+  },
+  kpiRow: {
+    flexDirection: 'row',
+    gap: spacing.sm,
+  },
   kpiCard: {
-    width: '48%',
+    flex: 1,
     backgroundColor: colors.white,
     borderRadius: radius.lg,
-    padding: spacing.md + 2,
+    padding: spacing.md,
+    alignItems: 'center',
     borderWidth: 1,
     borderColor: colors.border,
     ...shadow.card,
   },
-  kpiValue: {
-    fontSize: 26,
+  kpiNum: {
+    fontSize: 22,
     fontWeight: '800',
-    color: colors.textPrimary,
-    marginTop: 8,
+    color: colors.navy,
+    marginTop: 6,
   },
-  kpiLabel: {
-    fontSize: 12,
+  kpiLbl: {
+    fontSize: 11,
     color: colors.textSecondary,
     fontWeight: '600',
     marginTop: 2,
+    textAlign: 'center',
   },
   sectionCard: {
     backgroundColor: colors.white,
@@ -222,21 +247,13 @@ const styles = StyleSheet.create({
     padding: spacing.lg,
     borderWidth: 1,
     borderColor: colors.border,
+    gap: 12,
     ...shadow.card,
   },
   sectionTitle: {
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: '800',
     color: colors.textPrimary,
-  },
-  sectionSub: {
-    fontSize: 12,
-    color: colors.textMuted,
-    marginTop: 2,
-    marginBottom: spacing.md,
-  },
-  barsList: {
-    gap: 14,
   },
   barItem: {
     gap: 5,
@@ -244,54 +261,25 @@ const styles = StyleSheet.create({
   barHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    alignItems: 'center',
   },
   barLabel: {
     fontSize: 13,
     fontWeight: '600',
     color: colors.textPrimary,
-    flex: 1,
-    paddingRight: 8,
   },
-  barPercent: {
+  barVal: {
     fontSize: 13,
     fontWeight: '800',
     color: colors.navy,
   },
-  barTrack: {
+  track: {
     height: 10,
     borderRadius: 5,
     backgroundColor: '#E9EFF7',
     overflow: 'hidden',
   },
-  barFill: {
+  fill: {
     height: '100%',
     borderRadius: 5,
-  },
-  barTarget: {
-    fontSize: 11,
-    color: colors.textMuted,
-  },
-  highlightCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: colors.navy,
-    borderRadius: radius.lg,
-    padding: spacing.lg,
-    gap: 14,
-  },
-  highlightBody: {
-    flex: 1,
-  },
-  highlightTitle: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: colors.white,
-  },
-  highlightSub: {
-    fontSize: 12,
-    color: 'rgba(255,255,255,0.84)',
-    marginTop: 4,
-    lineHeight: 18,
   },
 });

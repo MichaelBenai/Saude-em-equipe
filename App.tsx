@@ -2,17 +2,17 @@ import React from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { AppDataProvider } from './src/context/AppDataContext';
+import { AuthProvider } from './src/context/AuthContext';
 import { AppNavigator } from './src/navigation/AppNavigator';
 import { colors } from './src/theme/theme';
 
 export default function App() {
   const content = (
     <SafeAreaProvider>
-      <AppDataProvider>
+      <AuthProvider>
         <StatusBar style="light" />
         <AppNavigator />
-      </AppDataProvider>
+      </AuthProvider>
     </SafeAreaProvider>
   );
 

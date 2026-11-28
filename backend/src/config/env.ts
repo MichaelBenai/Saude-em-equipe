@@ -11,6 +11,7 @@ const envSchema = z.object({
     .string()
     .min(1, 'DATABASE_URL é obrigatória no .env'),
   API_PORT: z.coerce.number().int().positive().default(3333),
+  API_HOST: z.string().default('127.0.0.1'),
   CORS_ORIGIN: z.string().default('http://localhost:8081'),
   JWT_SECRET: z
     .string()

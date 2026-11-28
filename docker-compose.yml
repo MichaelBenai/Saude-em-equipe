@@ -1,0 +1,28 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: saude_em_equipe_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-saude_em_equipe_piloto}
+      POSTGRES_USER: ${POSTGRES_USER:-saude_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-troque_esta_senha_local}
+      TZ: UTC
+      PGTZ: UTC
+    ports:
+      # Expoe apenas em localhost (127.0.0.1) para impedir acesso externo na rede local
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pg_data_saude_em_equipe:/var/lib/postgresql/data
+      # Executa automaticamente a migration inicial na primeira subida do banco
+      - ./database/migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-saude_app} -d ${POSTGRES_DB:-saude_em_equipe_piloto}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  pg_data_saude_em_equipe:
+    driver: local
